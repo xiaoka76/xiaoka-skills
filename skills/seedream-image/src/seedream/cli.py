@@ -76,16 +76,12 @@ def _short_model_label(model_id: str | None) -> str:
     """将完整 Model ID 缩略为短标签以便在列表输出中对齐展示。"""
     if not model_id:
         return "-"
-    for spec in MODELS.values():
-        if model_id == spec.model_id:
+    try:
+        spec = resolve_model(model_id)
+        if spec.key != "endpoint":
             return spec.key
-    low = model_id.lower()
-    if low.startswith("doubao-seedream-5-5-"):
-        return "5.5"
-    if low.startswith("doubao-seedream-5-0-pro-"):
-        return "5.0-pro"
-    if low.startswith("doubao-seedream-5-0-flash-"):
-        return "5.0-flash"
+    except ValueError:
+        pass
     return model_id[:14]
 
 
