@@ -250,7 +250,7 @@
 - 节点 > 15 个（视觉爆炸，建议拆分）
 - 用 emoji 节点图标
 - 边斜飞 / 穿过节点 / 标签碰撞
-- 用插画感卡通图（请用 `step-by-step-infographic.md`）
+- 用插画感卡通图（请用 `infographics/step-by-step-infographic.md`）
 - 用 3D / 渐变 / 玻璃质感
 - 多个起点或多个终点未标记清楚
 - swim lane 时把跨 lane 的箭头画得不显眼

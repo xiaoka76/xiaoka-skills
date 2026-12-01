@@ -42,7 +42,7 @@
 - 单品白底主图 → 用 `white-background-product.md`
 - 高级商业大片 → 用 `premium-studio-product.md`
 - 仅 TVC 9 格分镜 → 用 `storyboards-and-sequences/product-tvc-storyboard.md`
-- 海外 e-commerce 单图（信息密度低）→ 用 `product-card-overlay.md` 或 `banner-hero.md`
+- 海外 e-commerce 单图（信息密度低）→ 用 `ui-mockups/product-card-overlay.md` 或 `poster-and-campaigns/banner-hero.md`
 
 ## 缺失信息优先提问顺序
 

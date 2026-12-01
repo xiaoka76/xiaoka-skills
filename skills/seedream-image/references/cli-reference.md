@@ -1,9 +1,9 @@
 # CLI 参数与接口细节（低频参考）
 
-本文件承接 `SKILL.md` 里不必每次都读的细节：安装方式、端点套餐、各子命令完整参数、分辨率像素表、
-参考图约束、图层拆分产出与还原、`mark` 的绘制规则、`--optimize`、编辑模板匹配、提示词自查。
+本文件承接 `SKILL.md` 里不必每次都读的细节：安装方式、端点套餐、多模型规格对比、各子命令完整参数、分辨率像素表、
+参考图约束、精细图层拆分与富文本 OCR、`mark` 的绘制规则、`--optimize`、编辑模板匹配、提示词自查。
 
-> 所有默认值以当前 CLI（v3.0.5）的 `--help` 与实际代码为准。
+> 所有默认值以当前 CLI（v3.1.0）的 `--help` 与实际代码为准。
 
 ---
 
@@ -24,12 +24,13 @@ cd skills/seedream-image && pip install -e . && seedream --help
 
 ---
 
-## 二、环境变量与端点
+## 二、环境变量、端点与模型选择
 
 | 变量 | 说明 |
 |------|------|
 | `ARK_API_KEY` | **必填**。读取优先级：`ARK_API_KEY` > `MODEL_IMAGE_API_KEY` > `MODEL_AGENT_API_KEY` |
 | `ARK_BASE_URL` | 可选。优先级：`ARK_BASE_URL` > `MODEL_IMAGE_API_BASE` > 默认 `https://ark.cn-beijing.volces.com/api/v3`。请求发往 `{Base URL}/images/generations` |
+| `SEEDREAM_MODEL` | 可选。默认模型标识（优先级：命令行 `--model` > `SEEDREAM_MODEL` > 默认 `5.5`） |
 | `SEEDREAM_HOME` | 可选。生成记录存放根目录；不设置时为**当前工作目录**下的 `.seedream/`（每个 agent/项目天然隔离） |
 
 **端点按套餐区分，Key 与端点必须匹配**（火山方舟三套前缀）：
@@ -42,6 +43,22 @@ cd skills/seedream-image && pip install -e . && seedream --help
 
 > ⚠️ agent plan 的 Key 打默认 `/api/v3` 会返回 401（反之亦然）；换套餐时 Base URL 与 Key 要一起换。
 
+### 多模型对照表
+
+可通过 `--model` / `-m` 或 `SEEDREAM_MODEL` 传入短别名、完整 Model ID（含同系列新日期快照）或自定义推理接入点 `ep-...`：
+
+| 规格项 | `5.5`（默认） | `5.0-pro`（别名 `5.0`/`pro`） | `5.0-flash`（别名 `flash`） | `ep-...` 接入点 |
+|--------|--------------|------------------------------|----------------------------|-----------------|
+| Model ID | `doubao-seedream-5-5-261028` | `doubao-seedream-5-0-pro-260628` | `doubao-seedream-5-0-flash-260915` | 原样透传 `ep-...` |
+| 文生 RGBA 透明图 | ✅ 支持 | ❌ 本地拦截 | ❌ 本地拦截 | 放行交由服务端判断 |
+| 图生 RGBA 透明图 | ✅ 1~10 张参考图，无需带 alpha（支持 JPG） | 仅 1 张带 alpha 的参考图 | 仅 1 张带 alpha 的参考图 | 放行交由服务端判断 |
+| `--background` 可选值 | `opaque` / `transparent` / `auto` | `opaque` / `transparent` | `opaque` / `transparent` | `opaque` / `transparent` / `auto` |
+| 图层拆分最大输出 | 1 底图 + **最多 99 层**（`--max-images 2~100`，默认 30） | 1 底图 + 最多 16 层（不支持 `--max-images`） | 1 底图 + 最多 16 层（不支持 `--max-images`） | 显式传参时下发 |
+| 规整文字富文本 OCR | ✅ 默认开启 `--ocr`（可用 `--no-ocr` 关） | ❌ 不支持 | ❌ 不支持 | 显式传 `--ocr` 时下发 |
+| 自定义 `宽x高` 像素上限 | `8,294,400`（`2880x2880` / `3840x2160` 4K） | `4,624,220`（`2048x2048x1.1025`） | `4,624,220`（`2048x2048x1.1025`） | `8,294,400` |
+| `--optimize` 可选值 | `standard` | `standard` / `fast` | `standard` | `standard` / `fast` |
+| 默认账号限流参考 | 50 IPM | 500 IPM | 500 IPM | 取决于接入点配置 |
+
 ---
 
 ## 三、子命令完整参数
@@ -50,19 +67,24 @@ cd skills/seedream-image && pip install -e . && seedream --help
 
 | 参数 | draw | edit | split | cutout | 默认 |
 |------|:----:|:----:|:-----:|:------:|------|
-| 位置参数 | `{prompt}` | `{prompt}` | `{image}` | `{image}` | — |
-| `--images`（可多次） | — | ✅ 必填（≤10 张） | — | — | — |
-| `--prompt` / `-p` | — | — | 可选 | 可选 | split 无；cutout 有内置默认提取指令 |
+| 位置参数 | `{prompt}` | `{prompt}` | `{image}` | `{images}...` | — |
+| `--images`（可多次） | — | ✅ 必填（≤10 张） | — | —（直接用位置参数传 1~10 张） | — |
+| `--prompt` / `-p` | — | — | 可选 | 可选 | split 无；cutout 按单图/多图内置提取指令 |
+| `--model` / `-m` | ✅ | ✅ | ✅ | ✅ | `5.5`（或 `$SEEDREAM_MODEL`） |
 | `--size` / `-s` | ✅ | ✅ | ✅ | ✅ | `2K`（split 为 `auto`） |
-| `--format`（`png`/`jpeg`） | ✅ | ✅ | ✅（只作用于底图） | ❌ **无此选项** | `jpeg`（draw/edit）；`split` 底图为 `png` |
+| `--format`（`png`/`jpeg`） | ✅ | ✅ | ✅（只作用于底图） | ❌ **无此选项** | `opaque` 下 `jpeg`；`transparent`/`auto` 自动切 `png`；`split` 底图 `png` |
+| `--background` / `-b` | ✅ | ✅ | ❌（禁止传，自动透明图层） | 固定 `transparent` | `opaque` |
+| `--max-images`（`2~100`） | — | — | ✅（仅 5.5） | — | 接口默认 `30` |
+| `--ocr` / `--no-ocr` | — | — | ✅（仅 5.5） | — | 5.5 默认开启 `--ocr` |
 | `--watermark` | ✅ | ✅ | ✅ | ✅ | 关闭 |
-| `--optimize` | ✅ | ✅ | ✅ | ✅ | `standard` |
+| `--optimize` | ✅ | ✅ | ✅ | ✅ | `standard`（`fast` 仅 `5.0-pro`） |
 | `--timeout` / `-t` | ✅ | ✅ | ✅ | ✅ | `300` |
 
 > `cutout` 的输出**恒为 png**（透明通道不能存 jpeg），因此 CLI 不暴露 `--format`，从源头避免误用。
-
-> `draw` / `edit` 默认输出 **`jpeg`**——jpeg 体积小，生成后可直接下载、查看、发送，不需要再转格式；
-> 需要无损存档或后续二次编辑再显式加 `--format png`。`split` 底图默认 `png`（图层恒为 png，不受 `--format` 影响）。
+>
+> `draw` / `edit` 在常规 `--background opaque` 下默认输出 **`jpeg`**（体积小、可直接查看与发送）；
+> 当切换 `--background transparent` 或 `auto` 且未显式指定 `--format` 时，CLI **自动切换为 `png`**。
+> 多轮连续编辑场景推荐传 `--format png` 保持 `--background opaque`，避免有损重压缩并获得最佳一致性。
 
 记录类子命令：
 
@@ -70,7 +92,7 @@ cd skills/seedream-image && pip install -e . && seedream --help
 |------|------|------|
 | `seedream ls` | `--limit`/`-n`、`--all`（附带 v2 遗留目录，只读不迁移）、`--json` | `-n 20` |
 | `seedream show [ref]` | `ref` = 任务 id 或 `last`；`--json` | `last` |
-| `seedream replay [ref]` | `--run`（真跑）、`--timeout`/`-t`；**不加 `--run` 只预演** | 预演 |
+| `seedream replay [ref]` | `--run`（真跑）、`--model`/`-m`（跨模型对比复现）、`--timeout`/`-t` | 预演（不扣额度） |
 
 ---
 
@@ -80,7 +102,7 @@ cd skills/seedream-image && pip install -e . && seedream --help
 
 **图层拆分场景**（split）：**仅档位** `1K`/`1.5K`/`2K`/`auto`，不支持自定义宽x高。
 
-档位在不同宽高比下的实际像素值：
+档位在不同宽高比下的实际像素值（5.5 / 5.0 系列通用）：
 
 | 分辨率 | 1:1 | 4:3 | 3:4 | 16:9 | 9:16 | 3:2 | 2:3 | 21:9 |
 |--------|-----|-----|-----|------|------|-----|-----|------|
@@ -90,11 +112,11 @@ cd skills/seedream-image && pip install -e . && seedream --help
 
 - 档位模式下，宽高比用自然语言写进 prompt（如 `--size 2K` 配合 prompt 写"宽高比 16:9"）。
 - `1.5K` 与 `1K` 价格相同、画质更优，性价比档位优先选 `1.5K`。
-- 自定义像素：总像素 `[921600, 4624220]`（`1280x720` ~ `2048x2048x1.1025`），宽高比 `[1/16, 16]`，两条件需同时满足。
+- 自定义像素（需同时满足总像素与宽高比 `[1/16, 16]`）：
+  - **Seedream 5.5**：总像素 `[921600, 8294400]`（`1280x720` ~ `2880x2880`；16:9 最高支持 **`3840x2160`** 4K UHD-1 标准）。
+  - **Seedream 5.0 Pro / Flash**：总像素 `[921600, 4624220]`（`1280x720` ~ `2048x2048x1.1025`）。
 
-**图层拆分输出**：底图分辨率与 `size` 档位一致、宽高比与原待拆分图一致；各图层分辨率与 `size` 接近、宽高比与原图中该图层一致。
-
-**图层拆分 `auto` 适配规则**（按输入图中底图与每个图层的原始尺寸决定）：
+**图层拆分 `auto` 适配规则**：
 
 - 原始尺寸落在 `[921600, 4624220]` 总像素区间内 → 按**原尺寸**输出，各自保持原宽高比
 - 原始尺寸**小于 1K** → 按 **1K** 输出
@@ -115,35 +137,41 @@ cd skills/seedream-image && pip install -e . && seedream --help
 | 总像素（宽×高） | `[196, 6000×6000]`（196 ~ 3600 万） |
 
 - 张数：图片生成场景最多 **10 张**；图层拆分场景**仅 1 张**，且格式仅 `png`/`jpeg`、总像素 `[512×512, 6000×6000]`。
-- 上表的格式 / 宽高比 / 像素 / 大小约束**在本地路径上先校验**（读图片尺寸与大小）。超限时直接给出可执行的缩放建议、**不自动改图**：
+- 本地路径会在发请求前校验；超限时给出可执行的等比缩放/放大建议，**不会自动改图**。
 
-```
-错误: 参考图总像素超限: big.png（8000x6000 = 4800 万像素，上限 3600 万像素）。
-      建议先等比缩放到 6928x5196 再传入——这一步交给你决定，不会自动改图
-```
+---
 
-- `http(s)` URL 与 data URI 没有可读的本地文件：尺寸能拿到的（data URI）照常参与坐标换算，
-  但格式 / 像素类校验交给接口判断；`cutout` 的 alpha 检查对 data URI 也会本地拦下。
+## 六、图层拆分产出、图层还原与富文本 OCR
 
-`split` 还有一套更严的专属预检（格式仅 png/jpeg、总像素 `[512×512, 6000×6000]`），小图会给**放大**建议。
+命令行会打印底图、图层数量、每个图层的 `z_index` / 名称 / **原图像素 bbox** / **可直接写进 prompt 的 `<bbox>` 标签**，以及规整文字图层的 **OCR 摘要**；完整信息落在 `run.json`。
 
-## 六、图层拆分的产出与还原
+### 图层还原公式
 
-命令行会打印底图、图层数量、每个图层的 `z_index` / 名称 / **像素 bbox** / **可直接写进 prompt 的
-`<bbox>` 标签**；完整信息落在该次任务的 `run.json`。还原或重组图层时：
-
-1. 把 `z_index = 0` 的对象（底图）作为画布背景
-2. 其余图层按 `z_index` 从小到大排序后依次叠放
-3. 按像素 bbox 把图层放到目标画布：
+1. 把 `z_index = 0` 的对象（底图）作为画布背景（尺寸 `bbox_base_size`）
+2. 其余图层按 `z_index` 从小到大依次叠放
+3. 使用底图坐标系 `bbox_base = [left, top, right, bottom]` 放置图层：
 
 ```
 x = left, y = top, w = right - left, h = bottom - top
 将图层缩放到 w×h，放到底图的 (x, y)
 ```
 
-> 想改到别的画布尺寸：把上面四个值按目标画布与原图的比例（W/原宽、H/原高）等比缩放即可。
->
-> `run.json` 里每个图层给两套坐标，**用途不同**：`bbox_base` + `bbox_base_size` 为**底图坐标系**（图层分辨率与底图一致），**还原/重组用这个**；`bbox_pixel` / `prompt_fragment` 为**原输入图坐标系**（像素），**写进 prompt 继续编辑用这个**。字段全表见 `run-format.md`。
+> `run.json` 给两套像素坐标：`bbox_base` + `bbox_base_size` 为**底图坐标系**（还原/重组用）；`bbox_pixel` / `prompt_fragment` 为**原输入图坐标系**（写进 prompt 继续编辑用）。
+
+### 富文本 OCR（Seedream 5.5 `--ocr`）
+
+仅**规整文字图层**返回 `text_recognition`（底图、非文字图层、艺术字/手写体为 `null`）：
+
+- `text`：图层完整纯文本，按从上到下、从左到右排列，行间 `\n` 分隔
+- `lines[]`：逐行信息
+  - `bbox_base`：该行文字在输出底图坐标系中的像素框 `[left, top, right, bottom]`（已剥离接口原始 `0~1000` `normalized`，防止坐标口径混淆）
+  - `bbox_pixel`：换算回原输入图坐标系的像素框 `[left, top, right, bottom]`
+  - `runs[]`：行内同样式片段，含 `text` 与 8 项近似视觉样式 `style`：
+    - `similar_font_family`（最相似字体名，无法识别时为 `"unknown"`）
+    - `foreground_color`（大写 `#RRGGBB`）
+    - `bold` / `italic` / `underline` / `strikethrough` / `shadow` / `translucent`（布尔值）
+
+> **限流提示**：Seedream 5.5 图层拆分按 `--max-images`（未传时默认 `30`）预扣 IPM，生成结束后返还多余额度；5.5 默认账号限流为 **50 IPM**，若只需拆少量核心元素建议显式调小 `--max-images`（如 `--max-images 15`）。
 
 ---
 
@@ -164,35 +192,19 @@ seedream mark <图> [--point x,y[:标签]] [--box x1,y1,x2,y2[:标签]] [--grid/
 | `--max-edge` | 输出最长边上限；`0` = 强制原始尺寸且不降档 | 预览模式自动，提交模式 `0` |
 | `--json` | 以 JSON 输出结果 | 关闭 |
 
-- **两种模式**：预览模式（默认，原图 + 留白网格 + 彩色标记 + 标签，用于核对坐标）；提交模式（`--plain`，纯标记图，用于当输入）。
-- 标记编号顺序：**点选在前、框选在后**。`--json` 每项给 `pixel`（原图像素）与 `fragments`（成品标签，也是像素）。
-- 标签用冒号内联：`--box 100,80,420,320:手部`（不传标签也能用）。
-
-**网格**（默认开启）：
-
-- 刻度数字一律画在**图片外的留白区**：上方（横坐标）右对齐于所在竖线、贴留白底部；左侧（纵坐标）右对齐于图片左边界、位于所在横线上方。
-- 留白宽度按**最宽的刻度数字**自动撑开，保证数字不压进画面也不被裁掉；**留白只留在上方与左侧**（画布更小、视觉模型 token 更少、同预算下图片显示更大），图片边框也只画上、左两条。
-- **刻度包含边界值**：右上角 `x = 图片宽度`、左下角 `y = 图片高度`，纵轴还标出 `y = 0`（`x = 0` 与左上角纵轴标签重叠，不单独标）。
-- 刻度值**始终是原图像素**，即使预览图被缩放，读到的数字也可直接传给 `--box`。
-- `--no-grid` 关闭网格（只想要干净原图时用）。
-
-**输出格式与分辨率**：默认输出 `.jpg`（体积小、各视觉模型都能读），需要无损用 `--out x.png`。分辨率默认**自动**——先按原图尺寸渲染，产物达 **2MB**（平台内联预览上限）时自动逐档降分辨率重渲染，直到压进限制；要强制原始尺寸加 `--max-edge 0`，要自定上限加 `--max-edge 2048`。
-
-**标记自动避让**：标签块按优先级择优（上方 → 下方 → 标记内部 → 右侧 → 堆叠），主动避开已放置的标签，最后统一夹回画布内——不会被其他标记的填充/描边盖住，不会超出边界被裁掉，多个标记挤在一起时自动错行堆叠。
-
-**依赖**：绘制时标签含中文会自动切换中日韩字体；系统若无中日韩字体，会移除标签中的非 ASCII 字符并提示（**不影响坐标正确性**）。
+- 刻度数字位于图片上方与左侧的留白区，**始终是原图像素**（含边界值 `x=图片宽`、`y=图片高`）。
+- 预览模式产物达 **2MB** 时自动降档重渲染；`--plain` 提交模式默认保持严格原图尺寸。
 
 ---
 
 ## 八、提示词优化模式（`--optimize`）
 
-| 模式 | 说明 |
-|------|------|
-| `standard` | 标准模式（默认），质量更高、耗时较长 |
-| `fast` | 快速模式，耗时更短、效果略低 |
+| 模式 | 说明 | 支持模型 |
+|------|------|----------|
+| `standard` | 标准模式（默认），质量更高 | `5.5`、`5.0-pro`、`5.0-flash` |
+| `fast` | 快速模式，耗时更短 | **仅 `5.0-pro`**（在 `5.5` / `5.0-flash` 下传 `fast` 会被本地拦下） |
 
-- **`fast` 仅 5.0 pro 支持**：官方明确 5.0 flash / 5.0 lite / 4.5 当前不支持 `fast`（本技能固定 5.0 pro，两种模式都可用）。
-- 官方建议：对生成时延敏感时，用 5.0 pro 的 `fast`，或改用更快的 5.0 flash 模型。
+对时延敏感时，可用 `--model 5.0-pro --optimize fast` 或切换 `--model 5.0-flash`。
 
 ---
 
@@ -202,19 +214,17 @@ seedream mark <图> [--point x,y[:标签]] [--box x1,y1,x2,y2[:标签]] [--grid/
 
 | 用户意图关键词 | 匹配模板 |
 |---------------|---------|
-| "换成" / "替换为" / "改成" | `references/editing-workflows/local-object-replacement.md` |
-| "去掉" / "移除" / "删除" / "去除" | `references/editing-workflows/object-removal.md` |
-| "换背景" | `references/editing-workflows/background-replacement.md` |
-| "换发型" / "换衣服" / "化妆" | `references/editing-workflows/portrait-local-edit.md` |
-| "精修" / "质感" / "锐化" | `references/editing-workflows/product-retouching.md` |
-
-支持多目标组合，如"去掉 A 点的人 + 替换 B 框的桌子"。
+| "换成" / "替换为" / "改成" | `editing-workflows/local-object-replacement.md` |
+| "去掉" / "移除" / "删除" / "去除" | `editing-workflows/object-removal.md` |
+| "换背景" | `editing-workflows/background-replacement.md` |
+| "换发型" / "换衣服" / "化妆" | `editing-workflows/portrait-local-edit.md` |
+| "精修" / "质感" / "锐化" | `editing-workflows/product-retouching.md` |
 
 ---
 
 ## 十、文生图 prompt 自查（反例）
 
-文生图 prompt 必须覆盖 6 维度（主体 / 场景 / 风格 / 光影 / 构图 / 质量）。以下是**简短 prompt 的典型错误**，不得生成此类 prompt：
+文生图 prompt 必须覆盖 6 维度（主体 / 场景 / 风格 / 光影 / 构图 / 质量），不得生成一句话简短 prompt：
 
 | 错误示例 | 问题 |
 |----------|------|
@@ -223,12 +233,9 @@ seedream mark <图> [--point x,y[:标签]] [--box x1,y1,x2,y2[:标签]] [--grid/
 | `"科技风海报"` | 只有风格意向，无主体、场景、构图 |
 | `"一个穿西装的商务人士"` | 缺少场景、光影、风格、构图描述 |
 
-合格示例（6 个维度都落到具体信息上，约 80 字）：
+合格示例：
 
 ```
 "黄昏时分的赛博朋克茶馆，雨水顺着发光的霓虹窗户流下。屋内，一位银发少女坐在窗边，捧着一杯热茶。
 窗外，全息龙形灯笼在雨街上漂浮。暖黄灯光自右侧打入，湿地面反着霓虹，中景构图。"
 ```
-
-> 「质量」维度写的是**成品观感**（布光方式、清晰度取向、构图松紧），不是形容词堆叠。
-> 官方口径：简洁精确优于堆叠华丽词汇，「细节丰富，电影级光影，超精细8K」这类堆词不写也罢。

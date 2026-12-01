@@ -14,7 +14,7 @@
 | 模板 | 性质 |
 |---|---|
 | `recipe-process-flowchart.md`（已有） | 食谱流程（手绘 / illustration 风） |
-| `pose-reference-sheet.md`（新增） | 姿势字典（同一角色 N 个孤立动作，无叙事顺序） |
+| `portraits-and-characters/pose-reference-sheet.md`（新增） | 姿势字典（同一角色 N 个孤立动作，无叙事顺序） |
 | `cinematic-storyboard-grid.md`（新增） | 电影分镜（连续叙事，事件/情绪） |
 | `product-tvc-storyboard.md`（新增） | 商业 TVC 分镜（产品中心） |
 | **本模板**（新增） | **真人/角色实拍 cinematic 流程板**（步骤中心 + 顺序 + 装备状态变化） |
@@ -39,7 +39,7 @@
 不要使用：
 
 - 食谱 / 教程线稿流程 → 用 `recipe-process-flowchart.md`
-- 姿势字典 / 动作字典（无顺序） → 用 `pose-reference-sheet.md`
+- 姿势字典 / 动作字典（无顺序） → 用 `portraits-and-characters/pose-reference-sheet.md`
 - 电影叙事分镜（叙事重于步骤） → 用 `cinematic-storyboard-grid.md`
 - 商业广告 TVC（产品中心） → 用 `product-tvc-storyboard.md`
 
@@ -275,7 +275,7 @@
 - ❌ 角色外观在不同 panel 漂移（**必须强调 character consistency**）
 - ❌ 装备状态非递进（必须按步骤显式叠加）
 - ❌ 缺少编号 / 标题 / 说明
-- ❌ 把流程板做成姿势字典（用 `pose-reference-sheet.md`）
+- ❌ 把流程板做成姿势字典（用 `portraits-and-characters/pose-reference-sheet.md`）
 - ❌ 把流程板做成漫画 / 加对话气泡
 - ❌ 环境 / 灯光 / 滤镜在不同 panel 风格不一致
 - ❌ 让模型自由生成步骤（必须显式列出每步标题 + 说明 + 镜头描述）

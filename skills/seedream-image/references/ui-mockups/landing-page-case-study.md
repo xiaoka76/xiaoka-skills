@@ -36,7 +36,7 @@
 
 不要使用：
 
-- 单屏 UI 截图 → 用 `chat-interface-scene` / `social-interface-mockup` / `live-commerce-ui`
+- 单屏 UI 截图 → 用 `chat-interface-scene.md` / `social-interface-mockup.md` / `live-commerce-ui.md`
 - 仅 hero section → 用 `poster-and-campaigns/banner-hero.md`
 - 真实可交互的 HTML 网页 → 应当生成 HTML 代码而非图片
 

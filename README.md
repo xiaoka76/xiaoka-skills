@@ -41,19 +41,19 @@ python3 scripts/web_search.py --engine global "同款商品" --type visual --ima
 
 ### 图像生成 — `seedream-image`
 
-[Seedream 5.0 Pro](https://www.volcengine.com/product/doubao-seedream) 专用图像生成技能。支持文生图、图生图、交互编辑、图层拆分与透明背景，内置 17 类共 93 个提示词模板。
+[Seedream 5.5 / 5.0](https://www.volcengine.com/product/doubao-seedream) 图像生成技能（默认使用最新的 **Seedream 5.5**，支持 `--model` / `SEEDREAM_MODEL` 切换 `5.0-pro`、`5.0-flash` 或接入点 `ep-...`）。支持文生图、图生图、多轮一致编辑、原生 RGBA 透明图生成、交互编辑、精细图层拆分与富文本 OCR，内置 17 类共 93 个提示词模板。
 
 **核心能力：**
-- 文生图（支持中文 prompt）
-- 单/多图生图（最多 10 张参考图）
-- 交互编辑（`<point>` / `<bbox>` 坐标精确定位，先用 `mark` 读像素坐标）
-- 图层拆分（把单张图拆成 1 张底图 + 最多 16 个透明图层，带 z_index / 边界框 / 图层名）
-- 透明背景（`seedream cutout`，产出带 alpha 通道的素材图）
-- 标记预览（`seedream mark`：坐标网格 + 彩色标记，让 agent 自己核对编辑位置后再提交；分辨率自动——原始尺寸出图，超 2MB 预览上限才自动降档）
-- 参考图本地预检（像素 / 宽高比 / 大小超限时给出可执行的缩放建议，不自动改图）
-- 原生多语种文字渲染（14 种语言）
-- **生成记录**（提示词 / 参考图副本 / 参数 / 产物全量落盘，`ls` 查询 · `show` 查看 · `replay` 复现）
-- 分辨率档位切换（1K / 1.5K / 2K，支持自定义宽高）
+- 多模型架构（默认 `5.5`，可随时切换 `5.0-pro` / `5.0-flash` / `ep-...`，按模型规格自动执行本地预检）
+- 文生图与单/多参考图生图（最多 10 张参考图，多轮连续编辑一致性更强）
+- **原生 RGBA 透明图片**（5.5 支持 `draw --background transparent` 文生透明贴纸/图标，以及 `cutout` 从 1~10 张 JPG/PNG 等无透明通道图片直接抠图或提取元素）
+- 交互编辑（`<point>` / `<bbox>` 像素坐标精确定位，先用 `mark` 读原图像素坐标）
+- **精细图层拆分与富文本 OCR**（5.5 支持 1 张底图 + 最多 **99 个**透明图层，`--max-images 2~100`，默认开启 `--ocr` 为规整文字图层返回文本、逐行像素坐标与相似字体/颜色/粗斜体等样式）
+- 标记预览（`seedream mark`：坐标网格 + 彩色标记，核对编辑位置后再提交；超 2MB 预览上限自动降档）
+- 参考图本地预检（像素 / 宽高比 / 大小 / 模型参数边界超限时给出可执行建议，不自动改图）
+- 原生多语种文字渲染（中英等 16 种语言）
+- **生成记录与跨模型复现**（模型 / 提示词 / 参考图副本 / 参数 / 产物 / OCR 全量落盘，`ls` 查询 · `show` 查看 · `replay` 复现）
+- 分辨率档位切换（`1K` / `1.5K` / `2K`，5.5 自定义宽高最高支持 `2880x2880` 及 `3840x2160` 4K UHD-1）
 - 子命令按**意图**划分（`draw` / `edit` / `split` / `cutout`，参数即该场景必需的信息）
 
 **内置模板分类（17 类共 93 个模板）：**
@@ -93,10 +93,10 @@ export ARK_BASE_URL="https://ark.cn-beijing.volces.com/api/v3"
 
 # 安装为全局工具（推荐）
 uv tool install .
-seedream draw "一只橘猫坐在窗台上，午后阳光" --size 2K
+seedream draw "一只蓬松的橘色虎斑猫坐在洒满午后阳光的木质窗台上，窗外是虚化的秋日枫叶，暖金色侧逆光，写实胶片摄影风格，中景构图" --size 2K
 
 # 或使用 uv run 直接运行
-uv run seedream draw "一只橘猫坐在窗台上，午后阳光" --size 2K
+uv run seedream draw "一只蓬松的橘色虎斑猫坐在洒满午后阳光的木质窗台上，窗外是虚化的秋日枫叶，暖金色侧逆光，写实胶片摄影风格，中景构图" --size 2K
 
 # 图生图 / 编辑（URL 或本地路径）
 seedream edit "把这只猫放在日式庭院里" \
@@ -104,16 +104,21 @@ seedream edit "把这只猫放在日式庭院里" \
     --size 1K
 # 产物格式：draw / edit 默认 jpeg（体积小，可直接查看与发送），需无损加 --format png
 
-# 看历史任务 / 看详情 / 复现（默认只预演，加 --run 真跑）
+# 看历史任务 / 看详情 / 复现（默认只预演，加 --run 真跑；可加 --model 5.5 跨模型对比）
 seedream ls
 seedream show last
 seedream replay last --run
 
-# 图层拆分：把设计稿拆成 1 底图 + 最多 16 个透明图层（-p 可省略）
-seedream split ./poster.png
+# 原生 RGBA 透明图（5.5 特色）：文生透明贴纸，或从 JPG / 多张图直接提取透明素材
+seedream draw "圣诞主题透明亚克力立牌贴纸，白色细描边，设为透明背景" --background transparent
+seedream cutout ./product.jpg
 
-# 透明背景：输出带 alpha 通道的素材图（1 张带透明通道的输入图，输出恒为 png）
-seedream cutout ./product.png
+# 图层拆分与富文本 OCR：5.5 最多 99 层（--max-images 2~100），默认开启规整文字 OCR
+seedream split ./poster.png
+seedream split ./illustration.jpg --max-images 40 -p "每只动物拆为独立图层"
+
+# 切换模型（默认 5.5，可切 5.0-pro / 5.0-flash / ep-...）
+seedream draw "赛博朋克雨夜茶馆，暖黄灯光自右侧打入，中景构图" --model 5.0-pro --optimize fast
 
 # 标记预览：先看网格读坐标，再画框核对（坐标一律按像素给）
 seedream mark ./photo.png                      # 出网格图读坐标（默认原始尺寸）
@@ -164,21 +169,29 @@ xiaoka-skills/
 ├── skills/                  # 技能目录
 │   ├── byted-web-search/    # 火山引擎豆包搜索（Custom/Global 双引擎）
 │   ├── gongwen-skill/       # 公文排版（GB/T 9704-2012 DOCX 生成；复制自 mizzlelover/gongwen-gbt9704-skill）
-│   └── seedream-image/      # 图像生成技能
+│   └── seedream-image/      # Seedream 5.5 / 5.0 图像生成技能
 │       ├── SKILL.md         # 技能清单
 │       ├── pyproject.toml   # 包配置
+│       ├── uv.lock          # 锁文件
 │       ├── src/seedream/    # 可安装的 Python 包
+│       │   ├── __init__.py  # 包版本与导出
+│       │   ├── __main__.py  # python -m seedream 入口
 │       │   ├── cli.py       # CLI 入口（draw/edit/split/cutout/mark/ls/show/replay）
-│       │   ├── generate.py  # 核心生成逻辑（调接口 + 产物落盘）
+│       │   ├── generate.py  # 核心生成逻辑（调接口 + 产物与富文本 OCR 落盘）
 │       │   ├── run.py       # 生成记录：任务目录、索引、输入副本、run.json 读写
 │       │   ├── tags.py      # prompt 内坐标标签的校验与换算
-│       │   ├── mark.py      # 标记预览渲染（网格 / 标签 / 自动降档）
-│       │   └── config.py    # 配置常量与数据根目录解析
-│       └── references/      # 知识库（17 类共 93 个提示词模板）
+│       │   ├── mark.py      # 标记预览渲染（网格 / 标签避让 / 自动降档）
+│       │   └── config.py    # 多模型规格注册表与全局配置解析
+│       └── references/      # 知识库（17 类共 93 个提示词模板 + 4 份方法论文档）
 │           ├── README.md
+│           ├── cli-reference.md
+│           ├── prompt-guide.md
 │           ├── prompt-writing.md
+│           ├── run-format.md
 │           └── <category>/
 │               └── <template>.md
+├── tests/                   # 离线自动化验收套件（不进技能安装包）
+│   └── seedream-image/      # verify_tags.py / verify_cli.py / verify_mark.py / run_all.sh
 ├── AGENTS.md                # AI Agent 交互指南
 ├── LICENSE                  # MIT 许可证
 └── README.md

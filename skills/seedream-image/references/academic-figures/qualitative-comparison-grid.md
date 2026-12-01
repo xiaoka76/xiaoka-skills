@@ -156,7 +156,7 @@
 
 ### 自动补全策略
 
-- 用户给 "我有 4 个方法 + ours" → 自动加上 Input 列（成为 5 列：Input / M1 / M2 / M3 / M4 / Ours，共 6 列）
+- 用户给 "我有 4 个方法 + ours" → 自动加上 Input 列（成为 6 列：Input / M1 / M2 / M3 / M4 / Ours）
 - 用户没给 row labels → 默认用 "Sample 1, 2, 3, ..." 或反问是否要分难易度
 - 用户没给 citation → 提示 "建议加 [n] 引用占位" 而不是擅自编造
 - 用户说 "ablation study" → 列名改为 "w/o A", "w/o B", "Full" 等消融变体

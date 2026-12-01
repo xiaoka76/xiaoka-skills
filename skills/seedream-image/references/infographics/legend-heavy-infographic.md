@@ -34,7 +34,7 @@
 
 - 用户要的是“讲解型 Slides”（用 `slides-and-visual-docs/dense-explainer-slides.md`）
 - 用户要的是地图（用 maps 系列）
-- 用户要的是演讲页（用 `policy-style-slide.md`）
+- 用户要的是演讲页（用 `slides-and-visual-docs/policy-style-slide.md`）
 
 ## 缺失信息优先提问顺序
 

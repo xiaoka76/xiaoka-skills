@@ -21,7 +21,7 @@
 - 影棚图：纯氛围、纯产品、戏剧光、无场景
 - 生活方式图：真实场景、自然光、可有人物局部（手、背影）
 
-跟 `product-card-overlay.md` 的区别：
+跟 `ui-mockups/product-card-overlay.md` 的区别：
 
 - product-card-overlay：电商详情页 hero，必须有 UI 卡 / 文案叠加
 - 本模板：纯摄影场景图，不强求 UI

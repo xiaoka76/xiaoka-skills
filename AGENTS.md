@@ -31,7 +31,7 @@ skills/<skill-name>/
 | 技能名称 | 描述 | 入口 |
 |----------|------|------|
 | `byted-web-search` | 火山引擎豆包搜索（Custom/Global 双引擎，含图搜图） | `python3 scripts/web_search.py` |
-| `seedream-image` | Seedream 5.0 Pro 图像生成（文生图/图生图/图层拆分/透明背景/标记预览/生成记录） | `seedream draw` · `edit` · `split` · `cutout` · `mark` · `ls` · `show` · `replay` |
+| `seedream-image` | Seedream 5.5 / 5.0 图像生成（默认 5.5；文生图/图生图/原生RGBA/精细图层拆分+富文本OCR/标记预览/生成记录） | `seedream draw` · `edit` · `split` · `cutout` · `mark` · `ls` · `show` · `replay` |
 | `gongwen-skill` | 公文排版 DOCX 生成（GB/T 9704-2012；复制自 mizzlelover/gongwen-gbt9704-skill，MIT） | `node scripts/generate_gongwen_docx.mjs` |
 
 ## Agent 交互规则
@@ -80,18 +80,19 @@ Agent **必须**在执行任何技能操作前先读取 `SKILL.md`。
 
 Agent 需根据任务类型选择不同的提示词策略：
 
-- **文生图（无参考图）**：prompt 必须覆盖主体、场景、风格、光影、构图、质量 6 个维度，确保足够丰富（80-150 字）
+- **文生图（无参考图）**：prompt 必须覆盖主体、场景、风格、光影、构图、质量 6 个维度（中文 ≤ 300 字，典型 80-150 字），用连贯自然语言描述，不写 `"超精细8K"` 等堆砌词
 - **图生图/编辑（有参考图）**：prompt 应简洁明确，用"图1"/"图2"指代参考图，让模型从参考图中提取视觉特征。禁止编造参考图中不存在的细节
 - **官方 5 条硬要求**（见 `references/prompt-guide.md`）：① 用**连贯自然语言**写主体+行为+环境，不要堆词块 ② 写明**用途/类型**（logo/海报/UI/实景图）③ 有风格需求用**精准风格词**或给参考图 ④ 要渲染的**文字放双引号** ⑤ 编辑时用**明确指令**并**显式声明保持不变的部分**，不用模糊代词
 - **参考图生图只写两部分**：① 指明参考对象（人物形象/风格/材质）② 描述要生成的画面；多图输入明确写"图一/图二"各自承担什么
 - ⚠️ 官方口径与本节"80-150 字"有轻微张力：官方强调**简洁精确优于堆砌华丽词汇**。两者可按任务取舍，但 5 条硬要求始终适用
 
-### 6. 图层拆分 / 透明背景
+### 6. 图层拆分 / 原生 RGBA 透明背景
 
+- **多模型切换**：默认使用 **Seedream 5.5**（`doubao-seedream-5-5-261028`），可通过 `--model` / `-m` 或 `$SEEDREAM_MODEL` 切换 `5.0-pro`、`5.0-flash` 或接入点 `ep-...`
 - **图层拆分的 prompt 可省略**：不传 `-p` 时模型自动识别主要元素；也可用自然语言指定拆分对象，或用 `<bbox>` 像素坐标精准圈定区域
-- **图层拆分约束**：仅 1 张输入图、仅 png/jpeg、size 仅档位（含 `auto`）、不支持自定义宽x高；任一图层失败即整体报错
-- **图层拆分的产出**：1 张底图（`z_index=0`）+ 最多 16 个透明 PNG 图层；`run.json` 记录 `z_index` / 图层名 / 描述，坐标分两套：`bbox_base`+`bbox_base_size`（底图坐标系，**还原/重组用这个**）与 `bbox_pixel`+`prompt_fragment`（原图像素，**写 prompt 用这个**）
-- **透明背景**：用 `seedream cutout <图>`，仅图生图 + 1 张带透明通道的图，输出**恒为 png**（不提供格式选项）
+- **图层拆分约束**：仅 1 张输入图、仅 png/jpeg、总像素 `[512×512, 6000×6000]`、size 仅档位（含 `auto`）、不支持自定义宽x高；任一图层失败即整体报错
+- **图层拆分的产出与富文本 OCR**：5.5 支持 1 张底图（`z_index=0`）+ 最多 **99 个**透明 PNG 图层（`--max-images 2~100`，默认 30，按该值预扣 IPM），并默认开启 `--ocr` 为规整文字图层返回文本、逐行像素坐标与近似视觉样式；5.0 系列最多 16 个图层。`run.json` 中图层与 OCR 行级坐标均分两套：`bbox_base`+`bbox_base_size`（底图坐标系，**还原/重组用这个**）与 `bbox_pixel`+`prompt_fragment`（原图像素，**写 prompt 用这个**）
+- **原生 RGBA 透明背景**：5.5 支持 `draw --background transparent`（文生透明图）、`edit --background transparent` 及 `cutout <图...>`（支持 1~10 张任意格式参考图，JPG 可直接抠图）；5.0 系列仅支持 1 张带透明通道的输入图。`cutout` 输出**恒为 png**；`draw`/`edit` 选 `transparent` 或 `auto` 时未显式指定 `--format` 会自动切为 `png`
 
 ### 7. 坐标口径（全流程统一）
 
@@ -127,11 +128,11 @@ Agent 需根据任务类型选择不同的提示词策略：
 # 安装为全局工具（推荐）
 cd skills/seedream-image
 uv tool install .
-seedream draw "一只橘色虎斑猫，毛发蓬松，翡翠绿眼睛，坐在洒满阳光的木质窗台上，窗外是秋天枫叶，写实摄影风格，暖金色侧光，中景构图，超精细8K" --size 2K
+seedream draw "一只橘色虎斑猫，毛发蓬松，翡翠绿眼睛，坐在洒满阳光的木质窗台上，窗外是秋天枫叶，写实摄影风格，暖金色侧光，中景构图，浅景深清晰对焦" --size 2K
 
 # 或使用 uv run 直接运行
 cd skills/seedream-image
-uv run seedream draw "一只橘色虎斑猫，毛发蓬松，翡翠绿眼睛，坐在洒满阳光的木质窗台上，窗外是秋天枫叶，写实摄影风格，暖金色侧光，中景构图，超精细8K" --size 2K
+uv run seedream draw "一只橘色虎斑猫，毛发蓬松，翡翠绿眼睛，坐在洒满阳光的木质窗台上，窗外是秋天枫叶，写实摄影风格，暖金色侧光，中景构图，浅景深清晰对焦" --size 2K
 
 # 需要设置 API Key（仅支持环境变量，不读取 .env 文件）
 export ARK_API_KEY="your-api-key"
@@ -154,7 +155,7 @@ export SEEDREAM_HOME="/path/to/data"
 ├── runs/<YYYYMMDD-HHMMSS-xxxxxx>/  # 一次生成 = 一个目录
 │   ├── run.json                    # 提示词 / 参数 / 输入 / 产物（唯一真相）
 │   ├── inputs/                     # 参考图副本（sha256 命名，可寻址）
-│   └── outputs/                    # 产物（图层拆分：底图 + L01…L16）
+│   └── outputs/                    # 产物（图层拆分：底图 + L01…L99）
 └── mark/                           # mark 的标记预览图
 ```
 

@@ -30,7 +30,7 @@
 不要使用：
 
 - 单语大字海报（用 `title-safe-poster.md`）
-- 纯产品海报（用 `poster-and-packaging/brand-poster.md`）
+- 纯产品海报（用 `poster-and-campaigns/brand-poster.md`）
 - 杂志封面（用 `poster-and-campaigns/editorial-cover.md`）
 
 ## 缺失信息优先提问顺序

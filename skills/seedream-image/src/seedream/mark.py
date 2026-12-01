@@ -1,35 +1,31 @@
 """
-Seedream 5.0 Pro - 标记预览（agent 交互式编辑辅助）
+Seedream 标记预览（agent 交互式编辑辅助）
 
-把 agent 想在图上编辑的位置画成可见标记，并输出可直接写进 prompt 的归一化
-坐标标签（``<point>`` / ``<bbox>``），让 agent 能"先看一眼再提交"。
+把 agent 想在图上编辑的位置画成可见标记，并输出可直接写进 prompt 的**原图像素**
+坐标标签（``<point>`` / ``<bbox>``），让 agent 能"先看一眼核对位置，再提交编辑"。
 
-坐标约定（重要）：
+坐标约定（全流程唯一口径：原图像素）：
 
-- 命令行输入的坐标默认是**图片像素坐标**——agent 从 ``--grid`` 网格上直接读数。
-- **归一化（0~999）在本模块内部完成**。模型只认归一化坐标（官方交互编辑指南：
-  "前端将操作位置转换为归一化坐标（范围 0~999）"），所以转换必须由工具侧承担，
-  不能让 agent 手算。
-- 归一化值**不出现在本模块的任何对外输出里**（v3.0 起连 ``--norm`` 输入口也已移除）：
-  坐标只有「原图像素」一种形态。
+- 命令行输入的坐标一律是**原图像素坐标**——agent 从 ``--grid`` 网格刻度上直接读数。
+- 本模块所有输出（网格刻度、图上标签块文字、JSON 中的 ``pixel`` 与 ``fragments``）
+  **全部是原图像素**，即使预览图因超过 2MB 被自动降档缩放，文字标签依然印原图像素。
+- 发送前的接口内部坐标换算由 ``seedream edit`` / ``seedream split`` 自动完成。
 
 渲染分三层，顺序不可调换：
 
 1. 半透明填充（框选区域底色）
 2. 描边（十字准星 / 矩形边框）
 3. 标签块（必须最上层，否则会被前面两层的填充覆盖）
-
-注意：PIL 在 RGBA 图层上的绘制是"置位"而非"混合"，同一层里后画的半透明填充会把
-先画好的描边整片擦掉（``ImageDraw.Draw(layer, "RGBA")`` 也救不了——该混合模式只对
-RGB 目标生效）。因此填充与描边必须分属不同图层。
 """
 
 from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -50,7 +46,7 @@ LATIN_FONTS: list[str] = [
     "C:/Windows/Fonts/arialbd.ttf",
 ]
 
-# 中日韩字体：标签里出现中文时必须换用，否则会渲染成"豆腐块"
+# 中日韩字体：覆盖 Linux / macOS（含 macOS 15 Sequoia）/ Windows
 CJK_FONTS: list[str] = [
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
@@ -58,20 +54,15 @@ CJK_FONTS: list[str] = [
     "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/Library/Fonts/Arial Unicode.ttf",
     "C:/Windows/Fonts/msyh.ttc",
 ]
 
-# 网格刻度：每 10% 一条线（0/100% 是图片边界，不画也不标）
 GRID_STEPS: int = 10
-
-# 留白只保留**上方**（放横坐标刻度）与**左侧**（放纵坐标刻度）两侧；
-# 右侧与下方不放任何东西，直接省掉——画布越小，视觉模型读图消耗的 token 越少。
 MARGIN_MIN: int = 34
-
-# 刻度字号相对显示尺寸的比例（与留白解耦，避免循环依赖）
 TICK_FONT_RATIO: float = 0.0135
-
-# 标签块与标记之间的间距、以及标签之间的避让间距
 CHIP_GAP: int = 6
 CHIP_PAD_X: int = 8
 CHIP_PAD_Y: int = 5
@@ -87,10 +78,11 @@ class Mark:
     color: tuple[int, int, int] = (255, 255, 255)
 
     def fragment(self) -> str:
-        """可直接粘进 prompt 的坐标标签片段。
+        """生成可直接粘进 prompt 的原图像素坐标标签片段。
 
-        **写的是原图像素**（与全流程口径一致）；归一化由 `seedream generate` 在发送前
-        校验并换算，agent 不需要知道归一化值。
+        换算由 ``seedream edit`` / ``seedream split`` 在发送前自动完成。
+
+        :return: ``<point>x y</point>`` 或 ``<bbox>x1 y1 x2 y2</bbox>`` 字符串
         """
         coords = " ".join(str(v) for v in self.px)
         tag = "point" if self.kind == "point" else "bbox"
@@ -100,22 +92,23 @@ class Mark:
 # ── 基础工具 ──────────────────────────────────────────────────────────────────
 
 
-def _first_existing(paths: list[str]) -> str | None:
+def _first_existing(paths: Sequence[str]) -> str | None:
     for path in paths:
         if os.path.exists(path):
             return path
     return None
 
 
+def _font_size(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> int:
+    """安全获取字体字号（兼容无 .size 属性的位图回退字体）。"""
+    return int(getattr(font, "size", 12))
+
+
 def _load_font(
     size: int,
     cjk: bool = False,
 ) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """加载可缩放字体。
-
-    :param size: 字号
-    :param cjk: 文本含中文等非拉丁字符时置 True——优先用中日韩字体，否则会渲染成方块
-    """
+    """加载可缩放字体（找不到 TrueType 时回退默认字体）。"""
     candidates = CJK_FONTS + LATIN_FONTS if cjk else LATIN_FONTS + CJK_FONTS
     path = _first_existing(candidates)
     if path:
@@ -123,7 +116,10 @@ def _load_font(
             return ImageFont.truetype(path, size)
         except OSError:
             pass
-    return ImageFont.load_default(size)
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _needs_cjk(*texts: str) -> bool:
@@ -190,7 +186,6 @@ class _ChipPlacer:
             if fallback is None:
                 fallback = (cx, cy)
 
-        # 所有候选都被占了：退化到最后一个候选位，并记录（允许重叠但仍在画布内）
         assert fallback is not None
         cx, cy = fallback
         self.placed.append((cx, cy, cx + chip_w, cy + chip_h))
@@ -205,17 +200,11 @@ def _text_width(font: ImageFont.FreeTypeFont | ImageFont.ImageFont, text: str) -
     try:
         return round(font.getlength(text))
     except (AttributeError, TypeError):
-        return round(len(text) * getattr(font, "size", 12) * 0.62)
+        return round(len(text) * _font_size(font) * 0.62)
 
 
 def _grid_ticks(width: int, height: int) -> tuple[list[int], list[int]]:
-    """返回需要标注刻度的横纵坐标（**原图像素**）。
-
-    除了 10%~90% 的内部刻度，还包含边界值：``x = width``（画布右上角）与
-    ``y = height``（画布左下角），以及 ``y = 0``。这样 agent 能读到完整的坐标范围。
-
-    ``x = 0`` 不标注：它与左侧纵轴刻度的位置重叠（左上角放不下两个数字）。
-    """
+    """返回需要标注刻度的横纵坐标（**原图像素**，含右边界 width 与下边界 height）。"""
     xs = [round(width * i / GRID_STEPS) for i in range(1, GRID_STEPS)] + [width]
     ys = [0] + [round(height * i / GRID_STEPS) for i in range(1, GRID_STEPS)] + [height]
     return xs, ys
@@ -226,74 +215,63 @@ def _draw_grid(
     box: tuple[int, int, int, int],
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     scale: float = 1.0,
-    x_ticks: list[int] | None = None,
-    y_ticks: list[int] | None = None,
+    x_ticks: Sequence[int] | None = None,
+    y_ticks: Sequence[int] | None = None,
 ) -> None:
-    """在图片区域叠加坐标网格，刻度数字一律画在**图片外的留白区**。
-
-    对齐规则（保证数字既不会压住画面、也不会被裁掉）：
-
-    - **上方刻度（横坐标）**：右对齐于所在竖线（文本整体落在竖线左侧）、贴留白底部（靠下）。
-    - **左侧刻度（纵坐标）**：右对齐于图片左边界、文本位于所在横线上方。
-
-    刻度值按**原图像素**标注（``scale`` 为输出缩放比），这样即使预览图被缩小，
-    agent 读到的数字依然是可以直接传给 ``--box`` 的原图坐标。
-    """
+    """在图片区域叠加坐标网格，刻度数字一律画在图片外的上方与左侧留白区。"""
     left, top, right, bottom = box
     width, height = right - left, bottom - top
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
+    fsize = _font_size(font)
     line_color = (255, 255, 255, 105)
     line_w = max(1, width // 1400)
-    pad = max(4, round(font.size * 0.35))
+    pad = max(4, round(fsize * 0.35))
     ink = (255, 255, 255, 235)
 
-    # 只画上边与左边两条边界线（对应 x=0 / y=0，也是刻度的基准边）。
-    # 右边与下边不再单独描线：画布已经贴到图片边缘，再画只会被裁掉一半。
     edge = (255, 255, 255, 160)
     d.line([(left, top), (right - 1, top)], fill=edge, width=line_w)
     d.line([(left, top), (left, bottom - 1)], fill=edge, width=line_w)
 
-    # 内部网格线（0%/100% 边界线由上面两条承担）
     for i in range(1, GRID_STEPS):
         x = left + round(width * i / GRID_STEPS)
         y = top + round(height * i / GRID_STEPS)
         d.line([(x, top), (x, bottom)], fill=line_color, width=line_w)
         d.line([(left, y), (right, y)], fill=line_color, width=line_w)
 
-    # 上方留白：横坐标刻度（右对齐于竖线、靠下贴合图片顶边）
-    ty = max(0, top - pad - font.size)
+    ty = max(0, top - pad - fsize)
     for value in (x_ticks or []):
-        x = left + round(value * scale)   # 原图像素 → 显示坐标
+        x = left + round(value * scale)
         label = str(value)
         tw = _text_width(font, label)
-        tx = _clamp(round(x - pad - tw), 0, canvas.width - tw - 1)
+        tx = _clamp(round(x - pad - tw), 0, max(0, canvas.width - tw - 1))
         d.text((tx, ty), label, font=font, fill=ink)
 
-    # 左侧留白：纵坐标刻度（右对齐于图片左边界、位于横线上方）
     for value in (y_ticks or []):
-        y = top + round(value * scale)    # 原图像素 → 显示坐标
+        y = top + round(value * scale)
         label = str(value)
         tw = _text_width(font, label)
-        tx = _clamp(round(left - pad - tw), 0, canvas.width - tw - 1)
-        d.text((tx, _clamp(round(y - pad - font.size), 0, canvas.height - font.size - 1)),
-               label, font=font, fill=ink)
+        tx = _clamp(round(left - pad - tw), 0, max(0, canvas.width - tw - 1))
+        d.text(
+            (tx, _clamp(round(y - pad - fsize), 0, max(0, canvas.height - fsize - 1))),
+            label, font=font, fill=ink,
+        )
 
     canvas.alpha_composite(layer)
 
 
-def _draw_fills(canvas: Image.Image, marks: list[Mark]) -> None:
+def _draw_fills(canvas: Image.Image, drawn_marks: Sequence[Mark]) -> None:
     """第 1 层：框选区域的半透明底色（单独一层，避免覆盖描边）。"""
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    for mark in marks:
+    for mark in drawn_marks:
         if mark.kind == "bbox":
             x1, y1, x2, y2 = mark.px
             d.rectangle([x1, y1, x2, y2], fill=mark.color + (40,))
     canvas.alpha_composite(layer)
 
 
-def _draw_strokes(canvas: Image.Image, marks: list[Mark], unit: int) -> None:
+def _draw_strokes(canvas: Image.Image, drawn_marks: Sequence[Mark], unit: int) -> None:
     """第 2 层：十字准星与矩形边框（白色光晕打底，明暗背景都看得见）。"""
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -301,7 +279,7 @@ def _draw_strokes(canvas: Image.Image, marks: list[Mark], unit: int) -> None:
     halo = lw + max(2, unit // 2)
     halo_color = (255, 255, 255, 235)
 
-    for mark in marks:
+    for mark in drawn_marks:
         if mark.kind == "point":
             x, y = mark.px
             r = max(14, unit * 4)
@@ -319,31 +297,37 @@ def _draw_strokes(canvas: Image.Image, marks: list[Mark], unit: int) -> None:
 
 def _draw_chips(
     canvas: Image.Image,
-    marks: list[Mark],
+    orig_marks: Sequence[Mark],
+    drawn_marks: Sequence[Mark],
     placer: _ChipPlacer,
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     unit: int,
 ) -> None:
-    """第 3 层：标签块。必须最后画，否则会被填充/描边盖住。"""
+    """第 3 层：标签块。
+
+    注意：标签文字必须取自 ``orig_marks``（**原图像素**，不受缩放影响），
+    而几何锚点位置取自 ``drawn_marks``（已含 ``m_left/m_top`` 留白偏移与缩放）。
+    """
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
+    fsize = _font_size(font)
     gap = max(CHIP_GAP, unit * 2)
-    for index, mark in enumerate(marks, start=1):
-        text = f"#{index} {mark.fragment()}"
-        if mark.label:
-            text += f" {mark.label}"
-        text_w = round(d.textlength(text, font=font))
-        text_h = font.size
+    for index, (orig, drawn) in enumerate(zip(orig_marks, drawn_marks), start=1):
+        text = f"#{index} {orig.fragment()}"
+        if orig.label:
+            text += f" {orig.label}"
+        text_w = _text_width(font, text)
+        text_h = fsize
         chip_w, chip_h = text_w + CHIP_PAD_X * 2, text_h + CHIP_PAD_Y * 2
-        if mark.kind == "point":
-            x, y = mark.px
+        if drawn.kind == "point":
+            x, y = drawn.px
             r = max(14, unit * 4)
             anchor = (x - r, y - r, x + r, y + r)
         else:
-            anchor = tuple(mark.px)  # type: ignore[assignment]
+            anchor = (drawn.px[0], drawn.px[1], drawn.px[2], drawn.px[3])
         cx, cy = placer.place(anchor, chip_w, chip_h, gap)
-        d.rectangle([cx, cy, cx + chip_w, cy + chip_h], fill=mark.color + (235,))
-        d.text((cx + CHIP_PAD_X, cy + CHIP_PAD_Y - font.size // 6), text, font=font,
+        d.rectangle([cx, cy, cx + chip_w, cy + chip_h], fill=orig.color + (235,))
+        d.text((cx + CHIP_PAD_X, cy + CHIP_PAD_Y - fsize // 6), text, font=font,
                fill=(255, 255, 255, 255))
     canvas.alpha_composite(layer)
 
@@ -352,21 +336,21 @@ def _draw_chips(
 
 
 def build_marks(
-    points: list[list[int]],
-    boxes: list[list[int]],
+    points: Sequence[Sequence[int]],
+    boxes: Sequence[Sequence[int]],
     image_size: tuple[int, int],
-    point_labels: list[str] | None = None,
-    box_labels: list[str] | None = None,
+    point_labels: Sequence[str] | None = None,
+    box_labels: Sequence[str] | None = None,
 ) -> list[Mark]:
     """把命令行给的坐标整理成 Mark 列表（**坐标一律是原图像素**）。
 
-    标签按**组内顺序**与其所属标记绑定（点选一组、框选一组），因此命令行里
-    ``--point 200,180:手部`` 这种内联写法永远不会张冠李戴。
+    上界包含 ``width`` 与 ``height``（与 ``_grid_ticks`` 右/下边界刻度及 ``tags.py`` 严格一致），
+    确保从网格读出的贴边坐标可直接用于 ``mark`` 核对与 ``edit`` 提交。
 
     标记编号顺序：**点选在前、框选在后**。
 
-    :param points: 点选坐标列表，每项 ``[x, y]``（原图像素）
-    :param boxes: 框选坐标列表，每项 ``[x1, y1, x2, y2]``（原图像素）
+    :param points: 点选坐标序列，每项 ``[x, y]``（原图像素，``0 <= x <= width``）
+    :param boxes: 框选坐标序列，每项 ``[x1, y1, x2, y2]``（原图像素）
     :param image_size: 原图 ``(宽, 高)``
     :param point_labels: 与 ``points`` 一一对应的标签
     :param box_labels: 与 ``boxes`` 一一对应的标签
@@ -374,23 +358,25 @@ def build_marks(
     :raises ValueError: 坐标数量不对或超出范围
     """
     width, height = image_size
+    if width <= 0 or height <= 0:
+        raise ValueError(f"图片尺寸必须为正数: {width}x{height}")
+
     marks: list[Mark] = []
 
     for coords in points:
         if len(coords) != 2:
             raise ValueError(f"点选坐标需要 2 个值（x,y），收到 {len(coords)} 个: {coords}")
-        x, y = coords
-        if not (0 <= x <= width - 1 and 0 <= y <= height - 1):
+        x, y = int(coords[0]), int(coords[1])
+        if not (0 <= x <= width and 0 <= y <= height):
             raise ValueError(f"点选坐标超出图片范围 {width}x{height}: ({x}, {y})")
         marks.append(Mark("point", [x, y]))
 
     for coords in boxes:
         if len(coords) != 4:
             raise ValueError(f"框选坐标需要 4 个值（x1,y1,x2,y2），收到 {len(coords)} 个: {coords}")
-        if not (0 <= coords[0] <= width - 1 and 0 <= coords[1] <= height - 1
-                and 0 <= coords[2] <= width - 1 and 0 <= coords[3] <= height - 1):
-            raise ValueError(f"框选坐标超出图片范围 {width}x{height}: {coords}")
-        x1, y1, x2, y2 = coords
+        x1, y1, x2, y2 = (int(v) for v in coords)
+        if not (0 <= x1 <= width and 0 <= y1 <= height and 0 <= x2 <= width and 0 <= y2 <= height):
+            raise ValueError(f"框选坐标超出图片范围 {width}x{height}: {list(coords)}")
         if x1 > x2:
             x1, x2 = x2, x1
         if y1 > y2:
@@ -400,9 +386,8 @@ def build_marks(
     for index, mark in enumerate(marks):
         mark.color = _hex_to_rgb(PALETTE[index % len(PALETTE)])
 
-    # 标签分组合并（点选组 + 框选组），避免跨组错位；长度不足时补空串，保证对齐
-    plabels = list(point_labels or []) + [""] * (len(points) - len(point_labels or []))
-    blabels = list(box_labels or []) + [""] * (len(boxes) - len(box_labels or []))
+    plabels = list(point_labels or []) + [""] * max(0, len(points) - len(point_labels or []))
+    blabels = list(box_labels or []) + [""] * max(0, len(boxes) - len(box_labels or []))
     for mark, text in zip(marks, plabels + blabels):
         if text:
             mark.label = text
@@ -416,19 +401,7 @@ def _layout(
     max_edge: int,
     use_grid: bool,
 ) -> tuple[float, int, int, int, ImageFont.FreeTypeFont | ImageFont.ImageFont | None]:
-    """求解输出布局：``(缩放比, 左留白, 上留白, 刻度字号, 刻度字体)``。
-
-    留白只留在**上方**与**左侧**（放刻度数字用），右侧与下方不留——
-    那两块本来就没有内容，留着只是白占画布、徒增视觉模型的 token 消耗。
-
-    两个约束同时满足：
-
-    1. **留白要放得下刻度数字**：左留白 ≥ 最宽纵轴数字（如 4 位数的 ``1664``），
-       上留白 ≥ 一行刻度字号——否则数字会压进画面。
-    2. **最终画布最长边不超过 ``max_edge``**（留白随缩放变化，所以迭代收敛）。
-
-    刻度字号按图片尺寸决定、与留白解耦，避免"字号→留白→字号"的循环依赖。
-    """
+    """求解输出布局：``(缩放比, 左留白, 上留白, 刻度字号, 刻度字体)``。"""
     if not use_grid:
         scale = min(1.0, max_edge / max(width, height)) if max_edge > 0 else 1.0
         return scale, 0, 0, 0, None
@@ -445,7 +418,8 @@ def _layout(
         size = max(12, round(base * TICK_FONT_RATIO))
         fnt = _load_font(size)
         pd = max(4, round(size * 0.35))
-        widest_y = _text_width(fnt, str(disp_h))      # 纵轴最宽刻度
+        # 纵轴刻度标注的是原图像素高度 str(height)，必须按 height 而非缩放后的 disp_h 预留左留白！
+        widest_y = _text_width(fnt, str(height))
         m_left = max(MARGIN_MIN, widest_y + pd * 2, size + pd * 2)
         m_top = max(MARGIN_MIN, size + pd * 2)
         return m_left, m_top, size, fnt
@@ -462,7 +436,6 @@ def _layout(
             break
         scale *= max_edge / max(disp_w + m_left, disp_h + m_top)
 
-    # 兜底：确保绝不越界（极端窄长图）
     if max_edge > 0:
         while scale > 0.05:
             disp_w = max(1, round(width * scale))
@@ -477,56 +450,47 @@ def _layout(
 
 def render_preview(
     image_path: str,
-    marks: list[Mark],
+    marks: Sequence[Mark],
     grid: bool = True,
     output_path: str | None = None,
     plain: bool = False,
     max_edge: int | None = None,
     target_bytes: int | None = None,
-) -> dict:
-    """渲染带标记的预览图。
-
-    两种用途，输出形态不同：
-
-    - **预览模式（默认）**：加留白 + 坐标网格 + 带坐标文字的标签块，给 agent 核对坐标用。
-    - **提交模式（``plain=True``）**：保持原图宽高比、不加留白/网格/文字，只画彩色标记。
-      这张图可以直接当 ``--images`` 传给模型（对应官方"任意标记 + 自然语言"的形式）。
-
-    分辨率默认**自动**：按原尺寸渲染，若产物达到 ``target_bytes``（默认 2MB，平台内联
-    预览上限）则自动降档重渲染，直到刚好压进限制内——不需要用户先算好缩放比。
-    缩放**不影响坐标正确性**：网格刻度始终按**原图像素**标注，归一化坐标也按原图尺寸换算。
+) -> dict[str, Any]:
+    """渲染带标记的预览图或纯标记提交图。
 
     :param image_path: 原图路径
-    :param marks: Mark 列表（可为空——只看网格估坐标也是常见用法）
+    :param marks: Mark 序列（可为空——只看网格读坐标）
     :param grid: 预览模式下是否叠加坐标网格（默认开启）
     :param output_path: 输出路径，默认写入 ``.seedream/mark/<uid>.jpg``
-    :param plain: 提交模式，输出纯标记图（无网格、无文字）
-    :param max_edge: 输出最长边上限（像素）。``None`` = 自动（不限分辨率，超体积才降档）；
-        ``0`` = 完全按原始尺寸、连自动降档也关掉；正整数 = 先按该上限渲染，仍超体积再降档
+    :param plain: 提交模式，输出纯标记图（无网格、无文字；导出 png/webp 时保留原图透明通道）
+    :param max_edge: 输出最长边上限（像素）。``None`` = 自动；``0`` = 严格原尺寸不降档
     :param target_bytes: 产物体积上限，默认 2MB
     :return: 结果字典，含 preview_path / output_bytes / auto_scaled / marks / fragments
     :raises FileNotFoundError: 原图不存在
-    :raises ValueError: Pillow 无法识别图片格式
+    :raises ValueError: 路径是目录或 Pillow 无法识别图片格式
     """
-    if not os.path.exists(image_path):
+    if os.path.isdir(image_path):
+        raise ValueError(f"原图路径是目录而非文件: {image_path}")
+    if not os.path.isfile(image_path):
         raise FileNotFoundError(f"原图不存在: {image_path}")
 
+    # 用 with 显式关闭文件句柄，避免 Windows NTFS 锁死原图（支持同名 -o 原地覆盖与即时清理）
     try:
-        source = Image.open(image_path)
-        source.load()
+        with Image.open(image_path) as opened:
+            opened.load()
+            source = opened.copy()
     except OSError as e:
         raise ValueError(f"无法读取图片（Pillow 不支持该格式？）: {image_path} ({e})") from e
 
     width, height = source.size
     use_grid = grid and not plain
     limit_bytes = PREVIEW_MAX_BYTES if target_bytes is None else target_bytes
-    cap = 0 if max_edge is None else max_edge      # 0 = 不缩放
-    auto_fit = max_edge != 0                       # 显式传 --max-edge 0 才关掉自动降档
+    cap = 0 if (max_edge is None or max_edge <= 0) else max_edge
+    auto_fit = max_edge != 0
 
     warnings: list[str] = []
 
-    # 标签含非拉丁字符（如中文）时必须用中日韩字体，否则渲染成"豆腐块"。
-    # 这取决于文案、与缩放无关，所以先定下来；不直接改调用方的 marks。
     render_marks = [Mark(m.kind, list(m.px), m.label, m.color) for m in marks]
     chip_texts = [f"#{i} {m.fragment()} {m.label}".strip()
                   for i, m in enumerate(render_marks, start=1)]
@@ -536,7 +500,8 @@ def render_preview(
         for mark in render_marks:
             mark.label = "".join(ch for ch in mark.label if ch.isascii())
         use_cjk_font = _needs_cjk(
-            *[f"#{i} {m.fragment()} {m.label}" for i, m in enumerate(render_marks, 1)])
+            *[f"#{i} {m.fragment()} {m.label}" for i, m in enumerate(render_marks, 1)]
+        )
 
     if output_path is None:
         output_dir = resolve_home() / "mark"
@@ -545,24 +510,33 @@ def render_preview(
     else:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     suffix = Path(output_path).suffix.lower()
+    preserve_alpha = plain and suffix in (".png", ".webp")
 
-    def compose(cap_px: int) -> dict:
+    def compose(cap_px: int) -> dict[str, Any]:
         """按给定最长边上限渲染一张画布（``cap_px=0`` 表示不缩放）。"""
         scale, m_left, m_top, _fs, tick_font = _layout(width, height, cap_px, use_grid)
         disp_w, disp_h = max(1, round(width * scale)), max(1, round(height * scale))
         img = source.resize((disp_w, disp_h), Image.LANCZOS) if scale < 1.0 else source
-        canvas = Image.new("RGBA", (disp_w + m_left, disp_h + m_top), (14, 16, 26, 255))
+        bg_rgba = (0, 0, 0, 0) if preserve_alpha else (14, 16, 26, 255)
+        canvas = Image.new("RGBA", (disp_w + m_left, disp_h + m_top), bg_rgba)
         canvas.alpha_composite(img.convert("RGBA"), (m_left, m_top))
         box = (m_left, m_top, m_left + disp_w, m_top + disp_h)
 
-        # 标记的绘制坐标 = 原图像素坐标 × scale；归一化坐标不受缩放影响
+        # 绘制坐标 = 留白偏移 (m_left, m_top) + 原图像素 × scale（夹在图像显示区内）
         drawn: list[Mark] = []
         for mark in render_marks:
-            px = [round(v * scale) for v in mark.px]
-            if mark.kind == "bbox":
-                px[2] = max(px[0] + 1, px[2])
-                px[3] = max(px[1] + 1, px[3])
-            drawn.append(Mark(mark.kind, px, mark.label, mark.color))
+            if mark.kind == "point":
+                dx = m_left + _clamp(round(mark.px[0] * scale), 0, disp_w - 1)
+                dy = m_top + _clamp(round(mark.px[1] * scale), 0, disp_h - 1)
+                drawn.append(Mark("point", [dx, dy], mark.label, mark.color))
+            else:
+                x1 = m_left + _clamp(round(mark.px[0] * scale), 0, disp_w - 1)
+                y1 = m_top + _clamp(round(mark.px[1] * scale), 0, disp_h - 1)
+                x2 = m_left + _clamp(round(mark.px[2] * scale), 0, disp_w - 1)
+                y2 = m_top + _clamp(round(mark.px[3] * scale), 0, disp_h - 1)
+                x2 = max(x1 + 1, min(m_left + disp_w - 1, x2))
+                y2 = max(y1 + 1, min(m_top + disp_h - 1, y2))
+                drawn.append(Mark("bbox", [x1, y1, x2, y2], mark.label, mark.color))
 
         unit = max(2, round(max(disp_w, disp_h) / 900))
         chip_font = _load_font(max(14, round(max(disp_w, disp_h) / 78)), cjk=use_cjk_font)
@@ -573,13 +547,19 @@ def render_preview(
             _draw_fills(canvas, drawn)
             _draw_strokes(canvas, drawn, unit)
             if not plain:
-                _draw_chips(canvas, drawn, _ChipPlacer(box), chip_font, unit)
+                _draw_chips(canvas, render_marks, drawn, _ChipPlacer(box), chip_font, unit)
         return {
             "canvas": canvas, "scale": scale, "margin_left": m_left, "margin_top": m_top,
             "disp_w": disp_w, "disp_h": disp_h, "x_ticks": x_ticks, "y_ticks": y_ticks,
         }
 
     def save(canvas: Image.Image) -> None:
+        if preserve_alpha:
+            if suffix == ".webp":
+                canvas.save(output_path, quality=92)
+            else:
+                canvas.save(output_path, optimize=True)
+            return
         rgb = canvas.convert("RGB")
         if suffix in (".jpg", ".jpeg", ".webp"):
             rgb.save(output_path, quality=92)
@@ -590,7 +570,6 @@ def render_preview(
     save(state["canvas"])
     auto_scaled = False
 
-    # 自动降档：产物达到体积上限就按"像素数≈文件大小"的比例缩一档重渲染，直到压进限制内
     if auto_fit and limit_bytes > 0:
         for _ in range(8):
             current = os.path.getsize(output_path)
@@ -628,7 +607,7 @@ def render_preview(
         "margin_top": state["margin_top"],
         "cjk_font": use_cjk_font,
         "warnings": warnings,
-        # 只输出像素口径；归一化数值仅作为成品标签出现在 fragments 里（口径统一）
+        # 全链路统一为原图像素口径，pixel 与 fragments 均不含任何归一化值
         "tick_labels": {"x": state["x_ticks"], "y": state["y_ticks"]},
         "marks": [
             {
